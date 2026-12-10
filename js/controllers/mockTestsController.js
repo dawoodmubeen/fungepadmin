@@ -1,6 +1,7 @@
-import { databases, storage, CONFIG, ID, Query } from '../appwrite/config.js';
+import { databases, CONFIG, ID, Query } from '../appwrite/config.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, filterAndPaginate, debounce } from '../utils/dbHelper.js';
+import { uploadToGridFS, deleteFromGridFS, fetchGridFSFile } from '../utils/gridfsStorage.js';
 
 export const mockTestsController = {
     async render(container) {
@@ -725,10 +726,10 @@ export const mockTestsController = {
                     try {
                         await databases.deleteDocument(CONFIG.databaseId, CONFIG.mockTestsCol, id);
 
-                        // Delete associated files from storage buckets
-                        if (pattern) try { await storage.deleteFile(CONFIG.testPatternsBucket, pattern); } catch(e) { console.warn("Failed to delete pattern:", e); }
-                        if (mcq) try { await storage.deleteFile(CONFIG.mockJsonsBucket, mcq); } catch(e) { console.warn("Failed to delete mcq:", e); }
-                        if (sol) try { await storage.deleteFile(CONFIG.solutionsBucket, sol); } catch(e) { console.warn("Failed to delete sol:", e); }
+                        // Delete associated files from GridFS
+                        if (pattern) try { await deleteFromGridFS(pattern); } catch(e) { console.warn("Failed to delete pattern:", e); }
+                        if (mcq) try { await deleteFromGridFS(mcq); } catch(e) { console.warn("Failed to delete mcq:", e); }
+                        if (sol) try { await deleteFromGridFS(sol); } catch(e) { console.warn("Failed to delete sol:", e); }
 
                         showToast('Test removed successfully', 'success');
                         await this.loadTestsList();
@@ -778,9 +779,9 @@ export const mockTestsController = {
                 throw new Error(validation.error);
             }
 
-            valBox.innerHTML += `> [UPLOAD] Uploading validated files to Appwrite Storage...<br>`;
+            valBox.innerHTML += `> [UPLOAD] Uploading validated files to GridFS...<br>`;
 
-            // Upload files to respective buckets
+            // Upload files to GridFS
             const baseSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `test-${Date.now()}`;
             const shortId = ID.unique().substring(0, 6);
             const slug = `${baseSlug}-${shortId}`;
@@ -788,14 +789,18 @@ export const mockTestsController = {
             const patternFileObj = new File([filePattern], `${testId}_pattern.json`, { type: 'application/json' });
             const mcqFileObj = new File([fileMcq], `${testId}_mcqs.json`, { type: 'application/json' });
 
-            const patternUp = await storage.createFile(CONFIG.testPatternsBucket, ID.unique(), patternFileObj);
-            const mcqUp = await storage.createFile(CONFIG.mockJsonsBucket, ID.unique(), mcqFileObj);
+            const patternFileId = await uploadToGridFS(patternFileObj, 'mock_tests');
+            const mcqFileId = await uploadToGridFS(mcqFileObj, 'mock_test_mcqs');
 
-            let solUp = null;
+            let solFileId = null;
             if (fileSol) {
                 const solFileObj = new File([fileSol], `${testId}_solutions.json`, { type: 'application/json' });
-                solUp = await storage.createFile(CONFIG.solutionsBucket, ID.unique(), solFileObj);
+                solFileId = await uploadToGridFS(solFileObj, 'solutions');
             }
+
+            const patternUp = { $id: patternFileId };
+            const mcqUp = { $id: mcqFileId };
+            const solUp = solFileId ? { $id: solFileId } : null;
 
             valBox.innerHTML += `> [DATABASE] Registering mock test in database...<br>`;
 
@@ -908,21 +913,21 @@ export const mockTestsController = {
 
             // Upload only the files that changed
             if (filePattern) {
-                const up = await storage.createFile(CONFIG.testPatternsBucket, ID.unique(), filePattern);
-                updatePayload.pattern_file_id = up.$id;
-                valBox.innerHTML += `✓ Pattern file replaced: ${up.$id}<br>`;
+                const newId = await uploadToGridFS(filePattern, 'mock_tests');
+                updatePayload.pattern_file_id = newId;
+                valBox.innerHTML += `✓ Pattern file replaced: ${newId}<br>`;
             }
 
             if (fileMcq) {
-                const up = await storage.createFile(CONFIG.mockJsonsBucket, ID.unique(), fileMcq);
-                updatePayload.mcq_file_id = up.$id;
-                valBox.innerHTML += `✓ MCQ file replaced: ${up.$id}<br>`;
+                const newId = await uploadToGridFS(fileMcq, 'mock_test_mcqs');
+                updatePayload.mcq_file_id = newId;
+                valBox.innerHTML += `✓ MCQ file replaced: ${newId}<br>`;
             }
 
             if (fileSol) {
-                const up = await storage.createFile(CONFIG.solutionsBucket, ID.unique(), fileSol);
-                updatePayload.solution_file_id = up.$id;
-                valBox.innerHTML += `✓ Solution file replaced: ${up.$id}<br>`;
+                const newId = await uploadToGridFS(fileSol, 'solutions');
+                updatePayload.solution_file_id = newId;
+                valBox.innerHTML += `✓ Solution file replaced: ${newId}<br>`;
             }
 
             valBox.innerHTML += `> [DATABASE] Committing changes to test record...<br>`;
@@ -1120,11 +1125,7 @@ export const mockTestsController = {
     },
 
     async fetchFileJSON(bucketId, fileId) {
-        const urlObj = storage.getFileDownload(bucketId, fileId);
-        const urlStr = urlObj.href ? urlObj.href : urlObj;
-        const fetchUrl = urlStr + (urlStr.includes('?') ? '&' : '?') + 't=' + Date.now();
-        const res = await fetch(fetchUrl);
-        if (!res.ok) throw new Error(`Failed to load file ${fileId} from bucket ${bucketId}`);
+        const res = await fetchGridFSFile(fileId, 'download');
         return await res.json();
     },
 
@@ -1152,18 +1153,16 @@ export const mockTestsController = {
         this.currentEditJsonTestId = testId;
         this.currentEditJsonType = type;
         
-        let bucketId;
-        if (type === 'pattern') bucketId = CONFIG.testPatternsBucket;
-        else if (type === 'mcq') bucketId = CONFIG.mockJsonsBucket;
-        else if (type === 'solution') bucketId = CONFIG.solutionsBucket;
+        let category;
+        if (type === 'pattern') category = 'mock_tests';
+        else if (type === 'mcq') category = 'mock_test_mcqs';
+        else if (type === 'solution') category = 'solutions';
         
-        this.currentEditJsonBucket = bucketId;
+        this.currentEditJsonCategory = category;
         info.textContent = `File: ${fileId} | Test ID: ${testId} | Type: ${type}`;
         
         try {
-            const url = `${CONFIG.endpoint}/storage/buckets/${bucketId}/files/${fileId}/download?project=${CONFIG.projectId}&t=${Date.now()}`;
-            const res = await fetch(url);
-            if (!res.ok) throw new Error('Failed to fetch JSON file.');
+            const res = await fetchGridFSFile(fileId, 'download');
             const data = await res.json();
             textarea.value = JSON.stringify(data, null, 2);
             textarea.disabled = false;
@@ -1196,19 +1195,19 @@ export const mockTestsController = {
             const fileObj = new File([blob], `${this.currentEditJsonFileId}.json`, { type: 'application/json' });
             
             try {
-                await storage.deleteFile(this.currentEditJsonBucket, this.currentEditJsonFileId);
+                await deleteFromGridFS(this.currentEditJsonFileId);
             } catch (delErr) {
                 console.warn('Old file deletion failed:', delErr);
             }
             
-            const uploadRes = await storage.createFile(this.currentEditJsonBucket, this.currentEditJsonFileId, fileObj);
+            const newFileId = await uploadToGridFS(fileObj, this.currentEditJsonCategory);
             
             let updatePayload = {};
-            if (this.currentEditJsonType === 'pattern') updatePayload.pattern_file_id = uploadRes.$id;
-            else if (this.currentEditJsonType === 'mcq') updatePayload.mcq_file_id = uploadRes.$id;
-            else if (this.currentEditJsonType === 'solution') updatePayload.solution_file_id = uploadRes.$id;
+            if (this.currentEditJsonType === 'pattern') updatePayload.pattern_file_id = newFileId;
+            else if (this.currentEditJsonType === 'mcq') updatePayload.mcq_file_id = newFileId;
+            else if (this.currentEditJsonType === 'solution') updatePayload.solution_file_id = newFileId;
             
-            // await databases.updateDocument(CONFIG.databaseId, CONFIG.mockTestsCol, this.currentEditJsonTestId, updatePayload);
+            await databases.updateDocument(CONFIG.databaseId, CONFIG.mockTestsCol, this.currentEditJsonTestId, updatePayload);
             
             showToast('JSON updated successfully!', 'success');
             

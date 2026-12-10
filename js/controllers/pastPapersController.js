@@ -1,7 +1,8 @@
-import { databases, storage, CONFIG, Query, ID, Permission, Role } from '../appwrite/config.js';
+import { databases, CONFIG, Query, ID, Permission, Role } from '../appwrite/config.js';
 import { authService } from '../services/authService.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, filterAndPaginate, debounce } from '../utils/dbHelper.js';
+import { uploadToGridFS, deleteFromGridFS, getGridFSBlobUrl } from '../utils/gridfsStorage.js';
 
 export const pastPapersController = {
     async render(container, args) {
@@ -325,18 +326,22 @@ export const pastPapersController = {
 
         // Bind Preview
         tbody.querySelectorAll('.btn-preview-pdf').forEach(btn => {
-            btn.addEventListener('click', (e) => {
+            btn.addEventListener('click', async (e) => {
                 const b = e.currentTarget;
                 const fileId = b.dataset.file;
                 const title = b.dataset.title;
-                const url = `${CONFIG.endpoint}/storage/buckets/${CONFIG.pastPapersBucket}/files/${fileId}/view?project=${CONFIG.projectId}`;
 
-                document.getElementById('pdf-modal-title').textContent = title;
-                document.getElementById('pdf-iframe').src = url;
+                try {
+                    const url = await getGridFSBlobUrl(fileId, 'preview');
+                    document.getElementById('pdf-modal-title').textContent = title;
+                    document.getElementById('pdf-iframe').src = url;
 
-                const modal = document.getElementById('pdf-preview-modal');
-                modal.classList.remove('hidden');
-                setTimeout(() => modal.classList.add('modal-active'), 10);
+                    const modal = document.getElementById('pdf-preview-modal');
+                    modal.classList.remove('hidden');
+                    setTimeout(() => modal.classList.add('modal-active'), 10);
+                } catch (err) {
+                    showToast(err.message || 'Failed to load PDF preview', 'error');
+                }
             });
         });
 
@@ -353,9 +358,9 @@ export const pastPapersController = {
                         await databases.deleteDocument(CONFIG.databaseId, CONFIG.pastPapersCol, id);
                         if (fileId) {
                             try {
-                                await storage.deleteFile(CONFIG.pastPapersBucket, fileId);
+                                await deleteFromGridFS(fileId);
                             } catch (err) {
-                                console.warn("Failed to delete PDF from bucket", err);
+                                console.warn("Failed to delete PDF from GridFS", err);
                             }
                         }
                         showToast("Past paper deleted successfully", "success");
@@ -483,8 +488,7 @@ export const pastPapersController = {
 
                 if (fileInput.files.length > 0) {
                     const file = fileInput.files[0];
-                    const upRes = await storage.createFile(CONFIG.pastPapersBucket, ID.unique(), file);
-                    fileId = upRes.$id;
+                    fileId = await uploadToGridFS(file, 'past_papers');
                 }
 
                 const uniSelect = document.getElementById('p-uni');

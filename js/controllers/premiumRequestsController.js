@@ -1,6 +1,7 @@
-import { databases, storage, CONFIG, Query, ID, functions } from '../appwrite/config.js';
+import { databases, CONFIG, Query, ID, functions } from '../appwrite/config.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, filterAndPaginate, debounce } from '../utils/dbHelper.js';
+import { getGridFSBlobUrl, openGridFSFileInNewTab } from '../utils/gridfsStorage.js';
 
 export const premiumRequestsController = {
     async render(container, args) {
@@ -222,10 +223,10 @@ export const premiumRequestsController = {
                     <!-- Receipt -->
                     <td class="table-cell">
                         ${ord.receipt_file_id ? `
-                            <a href="${CONFIG.endpoint}/storage/buckets/${CONFIG.paymentReceiptsBucket}/files/${ord.receipt_file_id}/view?project=${CONFIG.projectId}" target="_blank" class="px-2 py-1 rounded-md bg-sky-50 text-sky-600 hover:bg-sky-100 font-bold text-[10px] flex items-center gap-1 w-fit transition">
+                            <button type="button" data-receipt-file-id="${ord.receipt_file_id}" class="btn-view-receipt px-2 py-1 rounded-md bg-sky-50 text-sky-600 hover:bg-sky-100 font-bold text-[10px] flex items-center gap-1 w-fit transition">
                                 <i data-lucide="image" class="w-3 h-3"></i>
                                 View Slip
-                            </a>
+                            </button>
                         ` : `<span class="text-[10px] text-slate-400">No slip</span>`}
                     </td>
 
@@ -251,18 +252,32 @@ export const premiumRequestsController = {
         }).join('');
 
         if (window.lucide) window.lucide.createIcons();
+
+        tbody.querySelectorAll('.btn-view-receipt').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const fileId = e.currentTarget.dataset.receiptFileId;
+                try {
+                    await openGridFSFileInNewTab(fileId, 'preview');
+                } catch (err) {
+                    showToast(err.message || 'Failed to load receipt', 'error');
+                }
+            });
+        });
     },
 
     async renderDetails(container, orderId) {
         container.innerHTML = `<div class="p-12 text-center text-white text-xs font-semibold uppercase">Loading order telemetry...</div>`;
         try {
             const req = await databases.getDocument(CONFIG.databaseId, CONFIG.premiumRequestsCol, orderId);
-            const receiptViewUrl = req.receipt_file_id 
-                ? `${CONFIG.endpoint}/storage/buckets/${CONFIG.paymentReceiptsBucket}/files/${req.receipt_file_id}/view?project=${CONFIG.projectId}`
-                : null;
-            const receiptPreviewUrl = req.receipt_file_id
-                ? `${CONFIG.endpoint}/storage/buckets/${CONFIG.paymentReceiptsBucket}/files/${req.receipt_file_id}/preview?project=${CONFIG.projectId}&width=1200&quality=90`
-                : null;
+            let receiptViewUrl = null;
+            if (req.receipt_file_id) {
+                try {
+                    receiptViewUrl = await getGridFSBlobUrl(req.receipt_file_id, 'preview');
+                } catch (err) {
+                    console.warn('Failed to load receipt preview from GridFS:', err);
+                }
+            }
+            const receiptPreviewUrl = receiptViewUrl;
 
             container.innerHTML = `
                 <div class="space-y-6">

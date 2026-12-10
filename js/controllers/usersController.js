@@ -1,6 +1,7 @@
 import { databases, CONFIG, Query } from '../appwrite/config.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, filterAndPaginate, debounce, formatDuration, formatDateTime } from '../utils/dbHelper.js';
+import { getGridFSBlobUrl, openGridFSFileInNewTab } from '../utils/gridfsStorage.js';
 
 export const usersController = {
     async render(container, args) {
@@ -217,9 +218,7 @@ export const usersController = {
 
         tbody.innerHTML = data.map(user => {
             const displayName = user.full_name || (user.email ? user.email.split('@')[0] : 'Student');
-            const avatarUrl = user.profile_photo 
-                ? `${CONFIG.endpoint}/storage/buckets/${CONFIG.profileImagesBucket}/files/${user.profile_photo}/view?project=${CONFIG.projectId}`
-                : `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=00adef&color=fff&bold=true`;
+            const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=00adef&color=fff&bold=true`;
 
             const isBanned = (user.account_status || 'active') === 'banned' || (user.account_status || 'active') === 'suspended';
             const targetUni = user.university_target || user.targeted_university || user.target_university || 'Not Specified';
@@ -389,9 +388,14 @@ export const usersController = {
                 ]).catch(() => ({ documents: [] }))
             ]);
 
-            const avatarUrl = user.profile_photo 
-                ? `${CONFIG.endpoint}/storage/buckets/${CONFIG.profileImagesBucket}/files/${user.profile_photo}/view?project=${CONFIG.projectId}`
-                : `https://ui-avatars.com/api/?name=${encodeURIComponent(user.full_name || 'Student')}&background=0284c7&color=fff&bold=true`;
+            let avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(user.full_name || 'Student')}&background=0284c7&color=fff&bold=true`;
+            if (user.profile_photo) {
+                try {
+                    avatarUrl = await getGridFSBlobUrl(user.profile_photo, 'preview');
+                } catch (_) {
+                    // keep fallback avatar
+                }
+            }
 
             container.innerHTML = `
                 <div class="space-y-6">
@@ -515,9 +519,9 @@ export const usersController = {
                                                     <div class="flex items-center gap-3">
                                                         <span class="badge ${ord.status === 'approved' ? 'badge-success' : (ord.status === 'rejected' ? 'badge-error' : 'badge-warning')} capitalize">${ord.status}</span>
                                                         ${ord.receipt_file_id ? `
-                                                            <a href="${CONFIG.endpoint}/storage/buckets/${CONFIG.paymentReceiptsBucket}/files/${ord.receipt_file_id}/view?project=${CONFIG.projectId}" target="_blank" class="px-2 py-1 rounded-md bg-sky-50 text-sky-600 hover:bg-sky-100 font-bold text-[10px] flex items-center gap-1 w-fit transition">
+                                                            <button type="button" data-receipt-file-id="${ord.receipt_file_id}" class="btn-view-user-receipt px-2 py-1 rounded-md bg-sky-50 text-sky-600 hover:bg-sky-100 font-bold text-[10px] flex items-center gap-1 w-fit transition">
                                                                 <i data-lucide="image" class="w-3 h-3"></i> Slip
-                                                            </a>
+                                                            </button>
                                                         ` : ''}
                                                         <a href="#premium-requests/view/${ord.$id}" class="text-sky-600 font-bold hover:underline">Review</a>
                                                     </div>

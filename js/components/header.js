@@ -1,7 +1,8 @@
+import { hydrateGridFSImages } from '../utils/gridfsStorage.js';
+
 export function renderHeader(adminDoc) {
-    const avatarUrl = adminDoc?.profile_photo 
-        ? `https://sgp.cloud.appwrite.io/v1/storage/buckets/profile-images/files/${adminDoc.profile_photo}/view?project=6a11e2ba00082db8f17a` 
-        : `https://ui-avatars.com/api/?name=${encodeURIComponent(adminDoc?.full_name || 'Admin')}&background=0284c7&color=fff&bold=true`;
+    const fallbackAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(adminDoc?.full_name || 'Admin')}&background=0284c7&color=fff&bold=true`;
+    const avatarUrl = fallbackAvatar;
 
     const html = `
         <!-- Left: Mobile Menu Toggle & Brand / Title -->

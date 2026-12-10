@@ -1,6 +1,7 @@
-import { databases, storage, CONFIG, ID, Query } from '../appwrite/config.js';
+import { databases, CONFIG, ID, Query } from '../appwrite/config.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, debounce } from '../utils/dbHelper.js';
+import { uploadToGridFS, deleteFromGridFS, fetchGridFSFile, openGridFSFileInNewTab } from '../utils/gridfsStorage.js';
 
 export const masteryTopicsController = {
     currentTab: 'topics', // 'topics' | 'sections'
@@ -974,9 +975,7 @@ export const masteryTopicsController = {
                 ? '<span class="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/60 px-2 py-0.5 rounded-full">👑 Premium</span>'
                 : '<span class="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">Free</span>';
 
-            const fileUrl = topic.file_id 
-                ? `${CONFIG.endpoint}/storage/buckets/${CONFIG.masteryJsonsBucket}/files/${topic.file_id}/view?project=${CONFIG.projectId}`
-                : null;
+            const fileUrl = topic.file_id ? topic.file_id : null;
 
             html += `
                 <tr class="table-row">
@@ -1029,11 +1028,11 @@ export const masteryTopicsController = {
                     <!-- JSON File -->
                     <td class="table-cell">
                         ${topic.file_id ? `
-                            <a href="${fileUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono text-[11px] transition" title="View / Download JSON">
+                            <button type="button" class="btn-view-topic-json inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono text-[11px] transition" data-file-id="${topic.file_id}" title="View / Download JSON">
                                 <i data-lucide="file-text" class="w-3.5 h-3.5 text-slate-500"></i>
                                 <span class="max-w-[100px] truncate">${topic.file_id}</span>
                                 <i data-lucide="external-link" class="w-3 h-3 text-slate-400"></i>
-                            </a>
+                            </button>
                         ` : `
                             <span class="text-[11px] text-slate-400 italic">No file attached</span>
                         `}
@@ -1193,6 +1192,17 @@ export const masteryTopicsController = {
             });
         });
 
+        container.querySelectorAll('.btn-view-topic-json').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const fileId = e.currentTarget.dataset.fileId;
+                try {
+                    await openGridFSFileInNewTab(fileId, 'preview');
+                } catch (err) {
+                    showToast(err.message || 'Failed to open JSON file', 'error');
+                }
+            });
+        });
+
         // 4. Delete Topic Test
         container.querySelectorAll('.btn-delete-topic').forEach(btn => {
             btn.addEventListener('click', async (e) => {
@@ -1209,7 +1219,7 @@ export const masteryTopicsController = {
                         // Optionally delete storage file if present
                         if (fileId) {
                             try {
-                                await storage.deleteFile(CONFIG.masteryJsonsBucket, fileId);
+                                await deleteFromGridFS(fileId);
                             } catch (storageErr) {
                                 console.warn("Failed to delete storage file on topic delete:", storageErr);
                             }
@@ -1413,11 +1423,10 @@ export const masteryTopicsController = {
 
             const file = fileInput.files[0];
 
-            // 1. Upload file to Appwrite Storage bucket 'mastery_jsons'
+            // 1. Upload file to GridFS
             const sanitizedFileName = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40)}_${Date.now()}.json`;
             const fileToUpload = new File([file], sanitizedFileName, { type: 'application/json' });
-            const uploadRes = await storage.createFile(CONFIG.masteryJsonsBucket, ID.unique(), fileToUpload);
-            const fileId = uploadRes.$id;
+            const fileId = await uploadToGridFS(fileToUpload, 'mock_test_mcqs');
 
             // 2. Create document in 'mastery_topics'
             await databases.createDocument(CONFIG.databaseId, CONFIG.masteryTopicsCol, ID.unique(), {
@@ -1467,11 +1476,10 @@ export const masteryTopicsController = {
 
             const file = fileInput.files[0];
 
-            // 1. Upload new file to mastery_jsons
+            // 1. Upload new file to GridFS
             const sanitizedFileName = `topic_${topicId.slice(0, 10)}_${Date.now()}.json`;
             const fileToUpload = new File([file], sanitizedFileName, { type: 'application/json' });
-            const uploadRes = await storage.createFile(CONFIG.masteryJsonsBucket, ID.unique(), fileToUpload);
-            const newFileId = uploadRes.$id;
+            const newFileId = await uploadToGridFS(fileToUpload, 'mock_test_mcqs');
 
             // 2. Update document in mastery_topics
             await databases.updateDocument(CONFIG.databaseId, CONFIG.masteryTopicsCol, topicId, {
@@ -1482,9 +1490,9 @@ export const masteryTopicsController = {
             // 3. Delete old file if present
             if (oldFileId) {
                 try {
-                    await storage.deleteFile(CONFIG.masteryJsonsBucket, oldFileId);
+                    await deleteFromGridFS(oldFileId);
                 } catch (delErr) {
-                    console.warn("Could not delete old file from bucket:", delErr);
+                    console.warn("Could not delete old file from GridFS:", delErr);
                 }
             }
 
@@ -1651,11 +1659,7 @@ export const masteryTopicsController = {
         this.currentEditJsonTopicId = topicId;
         
         try {
-            const urlObj = storage.getFileDownload(CONFIG.masteryJsonsBucket, fileId);
-            const urlStr = urlObj.href ? urlObj.href : urlObj;
-            const fetchUrl = urlStr + (urlStr.includes('?') ? '&' : '?') + 't=' + Date.now();
-            const res = await fetch(fetchUrl);
-            if (!res.ok) throw new Error('Failed to fetch JSON file.');
+            const res = await fetchGridFSFile(fileId, 'download');
             const data = await res.json();
             textarea.value = JSON.stringify(data, null, 2);
             textarea.disabled = false;
@@ -1693,18 +1697,19 @@ export const masteryTopicsController = {
             const blob = new Blob([JSON.stringify(parsedData, null, 2)], { type: 'application/json' });
             const fileObj = new File([blob], `${this.currentEditJsonFileId}.json`, { type: 'application/json' });
             
-            // Delete old file from bucket
+            // Delete old file from GridFS
             try {
-                await storage.deleteFile(CONFIG.masteryJsonsBucket, this.currentEditJsonFileId);
+                await deleteFromGridFS(this.currentEditJsonFileId);
             } catch (delErr) {
                 console.warn('Old file deletion failed (might not exist):', delErr);
             }
             
-            // Upload new file with same ID
-            await storage.createFile(CONFIG.masteryJsonsBucket, this.currentEditJsonFileId, fileObj);
+            // Upload new file to GridFS
+            const newFileId = await uploadToGridFS(fileObj, 'mock_test_mcqs');
             
-            // Update topic document with total_questions ONLY
+            // Update topic document with new file_id and total_questions
             await databases.updateDocument(CONFIG.databaseId, CONFIG.masteryTopicsCol, this.currentEditJsonTopicId, {
+                file_id: newFileId,
                 total_questions: qCount
             });
             

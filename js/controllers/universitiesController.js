@@ -1,6 +1,7 @@
 import { databases, storage, CONFIG, Query, ID } from '../appwrite/config.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, filterAndPaginate, debounce } from '../utils/dbHelper.js';
+import { recalcUniversityTotal, fetchAllPapers, countMissingForUniversity } from '../utils/mcqHelper.js';
 
 export const universitiesController = {
     async render(container, args) {
@@ -59,23 +60,33 @@ export const universitiesController = {
 
         if (window.lucide) window.lucide.createIcons();
         this.allUniversities = [];
+        this.papers = [];
         await this.loadUniversitiesList();
         this.setupEvents();
     },
 
     setupEvents() {
         const searchInput = document.getElementById('search-university');
-        searchInput?.addEventListener('input', debounce((e) => {
-            const q = (e.target.value || '').trim().toLowerCase();
-            const filtered = (this.allUniversities || []).filter(u =>
-                (u.name && u.name.toLowerCase().includes(q)) ||
-                (u.short_name && u.short_name.toLowerCase().includes(q)) ||
-                (u.city && u.city.toLowerCase().includes(q)) ||
-                (u.slug && u.slug.toLowerCase().includes(q)) ||
-                (u.$id && u.$id.toLowerCase().includes(q))
-            );
-            this.renderCards(filtered);
-        }, 200));
+        searchInput?.addEventListener('input', debounce(() => this.applySearch(), 200));
+
+        // Delegated handler: the grid is re-rendered often, so bind once on the container.
+        document.getElementById('uni-cards-container')?.addEventListener('click', async (e) => {
+            const btn = e.target.closest('.btn-recalc-uni');
+            if (!btn) return;
+            await this.recalculate(btn.dataset.id, btn);
+        });
+    },
+
+    applySearch() {
+        const q = (document.getElementById('search-university')?.value || '').trim().toLowerCase();
+        const filtered = (this.allUniversities || []).filter(u =>
+            (u.name && u.name.toLowerCase().includes(q)) ||
+            (u.short_name && u.short_name.toLowerCase().includes(q)) ||
+            (u.city && u.city.toLowerCase().includes(q)) ||
+            (u.slug && u.slug.toLowerCase().includes(q)) ||
+            (u.$id && u.$id.toLowerCase().includes(q))
+        );
+        this.renderCards(filtered);
     },
 
     async loadUniversitiesList() {
@@ -83,13 +94,36 @@ export const universitiesController = {
         if (!container) return;
 
         try {
-            this.allUniversities = await fetchAllDocuments(CONFIG.databaseId, CONFIG.universitiesCol, [
-                Query.orderDesc('$createdAt')
+            const [universities, papers] = await Promise.all([
+                fetchAllDocuments(CONFIG.databaseId, CONFIG.universitiesCol, [
+                    Query.orderDesc('$createdAt')
+                ]),
+                fetchAllPapers()
             ]);
+            this.allUniversities = universities;
+            this.papers = papers;
             this.renderCards(this.allUniversities);
         } catch (error) {
             console.error("Failed to load universities:", error);
             container.innerHTML = `<div class="col-span-full p-8 text-center text-rose-500">Failed to load universities.</div>`;
+        }
+    },
+
+    // Recalculates one university's total and refreshes the list or form that is open.
+    async recalculate(uniId, btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const total = await recalcUniversityTotal(uniId);
+            const uni = (this.allUniversities || []).find(u => u.$id === uniId);
+            if (uni) uni.total_mcqs = total;
+            this.applySearch();
+            showToast(`Total recalculated: ${total} MCQs`, 'success');
+            return total;
+        } catch (err) {
+            console.error(err);
+            showToast(err.message || 'Failed to recalculate total', 'error');
+            if (btn) btn.disabled = false;
+            return null;
         }
     },
 
@@ -109,7 +143,9 @@ export const universitiesController = {
             return;
         }
 
-        container.innerHTML = universities.map(uni => `
+        container.innerHTML = universities.map(uni => {
+            const missing = countMissingForUniversity(this.papers, uni.$id);
+            return `
             <div class="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs hover:shadow-md transition flex flex-col justify-between">
                 <div>
                     <div class="flex items-start justify-between gap-3 mb-4">
@@ -124,24 +160,38 @@ export const universitiesController = {
                     <h3 class="text-base font-extrabold text-slate-900">${uni.name}</h3>
                     <p class="text-xs font-semibold text-sky-600 mt-0.5">${uni.short_name || uni.slug}</p>
                     <p class="text-xs text-slate-400 mt-2 line-clamp-2">${uni.description || 'Premier entrance test target university.'}</p>
+
+                    <div class="mt-4 flex items-end justify-between gap-3">
+                        <div>
+                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total MCQs</p>
+                            <p class="text-lg font-extrabold text-slate-900">${uni.total_mcqs == null ? '—' : uni.total_mcqs}</p>
+                        </div>
+                        ${missing > 0
+                            ? `<span class="badge badge-warning text-[10px]">${missing} ${missing === 1 ? 'paper' : 'papers'} missing MCQ count</span>`
+                            : `<span class="badge badge-success text-[10px]">All papers counted</span>`}
+                    </div>
                 </div>
 
                 <div class="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between text-xs">
                     <span class="text-slate-400">${uni.city || 'Pakistan'}</span>
                     <div class="flex items-center gap-2">
+                        <button type="button" class="btn-recalc-uni px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold transition" data-id="${uni.$id}">
+                            Recalculate total
+                        </button>
                         <a href="#universities/edit/${uni.$id}" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition">
                             Edit Details
                         </a>
                     </div>
                 </div>
             </div>
-        `).join('');
+        `;
+        }).join('');
 
         if (window.lucide) window.lucide.createIcons();
     },
 
     async renderForm(container, id) {
-        let uni = { name: '', short_name: '', slug: '', description: '', logo_file_id: '', active: true, is_active: true, sort_order: 0, tests: '[]', created_at: '', updated_at: '' };
+        let uni = { name: '', short_name: '', slug: '', description: '', logo_file_id: '', active: true, is_active: true, sort_order: 0, tests: '[]', created_at: '', updated_at: '', total_mcqs: null };
         let isEdit = false;
 
         if (id) {
@@ -152,6 +202,16 @@ export const universitiesController = {
                 showToast("Failed to load university", "error");
                 window.location.hash = '#universities';
                 return;
+            }
+        }
+
+        // Detail panel: how many of this university's counted papers still lack a count.
+        let missingCount = 0;
+        if (isEdit) {
+            try {
+                missingCount = countMissingForUniversity(await fetchAllPapers(), id);
+            } catch (e) {
+                console.warn('Could not load papers for missing count', e);
             }
         }
 
@@ -202,6 +262,17 @@ export const universitiesController = {
                                 <input type="checkbox" id="u-active" class="w-4 h-4 text-sky-600 rounded" ${uni.active !== false ? 'checked' : ''}>
                                 <label for="u-active" class="text-xs font-bold text-slate-700">Display as Active University</label>
                             </div>
+                            ${isEdit ? `
+                            <div class="sm:col-span-2 p-4 rounded-2xl bg-slate-50 border border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                    <p class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Total MCQs (auto)</p>
+                                    <p class="text-xs text-slate-500 mt-0.5">
+                                        <span id="u-total" class="font-bold text-slate-900">${uni.total_mcqs == null ? '—' : uni.total_mcqs}</span> from counted papers ·
+                                        <span id="u-missing" class="font-bold text-slate-900">${missingCount}</span> papers missing MCQ count
+                                    </p>
+                                </div>
+                                <button type="button" id="u-recalc-btn" class="btn-secondary text-xs">Recalculate total</button>
+                            </div>` : ''}
                         </div>
 
                         <div class="pt-6 border-t border-slate-100 flex items-center justify-end gap-3">
@@ -216,6 +287,15 @@ export const universitiesController = {
         `;
 
         if (window.lucide) window.lucide.createIcons();
+
+        // Recalculate on the edit form. total_mcqs is never written by the save below.
+        document.getElementById('u-recalc-btn')?.addEventListener('click', async (e) => {
+            const total = await this.recalculate(id, e.currentTarget);
+            if (total !== null) {
+                document.getElementById('u-total').textContent = total;
+                e.currentTarget.disabled = false;
+            }
+        });
 
         document.getElementById('uni-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -243,6 +323,7 @@ export const universitiesController = {
                     showToast("University updated successfully", "success");
                 } else {
                     payload.created_at = now;
+                    payload.total_mcqs = 0;
                     const docId = payload.slug || ID.unique();
                     await databases.createDocument(CONFIG.databaseId, CONFIG.universitiesCol, docId, payload);
                     showToast("University created successfully", "success");

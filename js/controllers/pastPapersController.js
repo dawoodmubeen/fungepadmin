@@ -3,6 +3,12 @@ import { authService } from '../services/authService.js';
 import { showToast } from '../components/toast.js';
 import { fetchAllDocuments, filterAndPaginate, debounce } from '../utils/dbHelper.js';
 import { uploadToGridFS, deleteFromGridFS, getGridFSBlobUrl } from '../utils/gridfsStorage.js';
+import {
+    recalcUniversityTotal,
+    recalcUniversities,
+    validateMcqCount,
+    logMcqAudit
+} from '../utils/mcqHelper.js';
 
 export const pastPapersController = {
     async render(container, args) {
@@ -40,7 +46,7 @@ export const pastPapersController = {
                 </div>
 
                 <!-- Filters -->
-                <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
                     <div class="relative w-full">
                         <i data-lucide="search" class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4"></i>
                         <input type="text" id="search-paper" placeholder="Search by paper title, university, or subject..." class="form-input pl-10 text-xs sm:text-sm">
@@ -50,6 +56,12 @@ export const pastPapersController = {
                             <option value="all">All Access</option>
                             <option value="premium">Premium Locked Only</option>
                             <option value="free">Free Access Only</option>
+                        </select>
+                    </div>
+                    <div class="w-full">
+                        <select id="filter-paper-mcq" class="form-input text-xs sm:text-sm py-2">
+                            <option value="all">All MCQ Counts</option>
+                            <option value="missing">Missing MCQ count</option>
                         </select>
                     </div>
                 </div>
@@ -63,13 +75,14 @@ export const pastPapersController = {
                                     <th>Paper Title</th>
                                     <th>University & Test</th>
                                     <th>Year & Subject</th>
+                                    <th>MCQs</th>
                                     <th>Access Lock</th>
                                     <th>Status</th>
                                     <th class="text-right">Actions</th>
                                 </tr>
                             </thead>
                             <tbody id="papers-tbody" class="divide-y divide-slate-100 bg-white">
-                                <tr><td colspan="6" class="text-center py-12 text-white text-xs font-semibold uppercase">Loading papers...</td></tr>
+                                <tr><td colspan="7" class="text-center py-12 text-white text-xs font-semibold uppercase">Loading papers...</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -142,7 +155,7 @@ export const pastPapersController = {
     async loadAllPapers() {
         const tbody = document.getElementById('papers-tbody');
         if (tbody) {
-            tbody.innerHTML = `<tr><td colspan="6" class="text-center py-12 text-white text-xs font-semibold uppercase">Loading past papers from database...</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center py-12 text-white text-xs font-semibold uppercase">Loading past papers from database...</td></tr>`;
         }
 
         try {
@@ -154,7 +167,7 @@ export const pastPapersController = {
             console.error("Failed to load past papers:", error);
             showToast("Failed to load past papers", "error");
             if (tbody) {
-                tbody.innerHTML = `<tr><td colspan="6" class="text-center py-12 text-rose-500 text-xs font-semibold">Error loading past papers.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="7" class="text-center py-12 text-rose-500 text-xs font-semibold">Error loading past papers.</td></tr>`;
             }
         }
     },
@@ -162,13 +175,16 @@ export const pastPapersController = {
     applyFilterAndRender() {
         const searchInput = document.getElementById('search-paper');
         const filterAccess = document.getElementById('filter-paper-access');
+        const filterMcq = document.getElementById('filter-paper-mcq');
 
         const q = searchInput?.value || '';
         const accessVal = filterAccess?.value || 'all';
+        const mcqVal = filterMcq?.value || 'all';
 
         const filterFn = (p) => {
             if (accessVal === 'premium' && !p.is_premium) return false;
             if (accessVal === 'free' && p.is_premium) return false;
+            if (mcqVal === 'missing' && p.mcq_count != null) return false;
             return true;
         };
 
@@ -207,6 +223,7 @@ export const pastPapersController = {
     setupEvents() {
         const searchInput = document.getElementById('search-paper');
         const filterAccess = document.getElementById('filter-paper-access');
+        const filterMcq = document.getElementById('filter-paper-mcq');
 
         const onFilterChange = () => {
             this.currentPage = 1;
@@ -215,6 +232,7 @@ export const pastPapersController = {
 
         searchInput?.addEventListener('input', debounce(() => onFilterChange(), 200));
         filterAccess?.addEventListener('change', onFilterChange);
+        filterMcq?.addEventListener('change', onFilterChange);
 
         document.getElementById('prev-paper-page')?.addEventListener('click', () => {
             if (this.currentPage > 1) {
@@ -270,7 +288,7 @@ export const pastPapersController = {
         if (!tbody) return;
 
         if (!data || data.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="6" class="text-center py-12 text-white text-xs font-semibold uppercase">No past papers found.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center py-12 text-white text-xs font-semibold uppercase">No past papers found.</td></tr>`;
             return;
         }
 
@@ -286,6 +304,12 @@ export const pastPapersController = {
                 </td>
                 <td class="table-cell text-xs text-slate-600">
                     <span class="font-bold text-slate-800">${paper.year}</span> • ${paper.subject || 'All Subjects'}
+                </td>
+                <td class="table-cell">
+                    ${paper.mcq_count == null ? '<span class="block text-[11px] font-semibold text-slate-400 mb-1">Missing</span>' : ''}
+                    <input type="number" min="0" max="1000" step="1" data-id="${paper.$id}"
+                        value="${paper.mcq_count ?? ''}" placeholder="—" aria-label="MCQ count"
+                        class="mcq-inline form-input w-24 py-1 text-xs">
                 </td>
                 <td class="table-cell">
                     <span class="badge ${paper.is_premium ? 'badge-warning' : 'badge-success'} text-xs">
@@ -313,7 +337,8 @@ export const pastPapersController = {
                         <button class="btn-delete-paper px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold transition flex items-center gap-1 ml-2"
                             data-id="${paper.$id}"
                             data-title="${paper.title}"
-                            data-file="${paper.file_id || ''}">
+                            data-file="${paper.file_id || ''}"
+                            data-uni="${paper.university_id || ''}">
                             <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                             <span>Delete</span>
                         </button>
@@ -323,6 +348,34 @@ export const pastPapersController = {
         `).join('');
 
         if (window.lucide) window.lucide.createIcons();
+
+        // Bind inline MCQ count edits
+        tbody.querySelectorAll('.mcq-inline').forEach(inp => {
+            inp.addEventListener('change', async (e) => {
+                const el = e.currentTarget;
+                const paper = this.allPapers.find(p => p.$id === el.dataset.id);
+                if (!paper) return;
+
+                const check = validateMcqCount(el.value);
+                if (!check.ok) {
+                    showToast(check.message, 'error');
+                    el.value = paper.mcq_count ?? '';
+                    return;
+                }
+                if (check.value === (paper.mcq_count ?? null)) return;
+
+                el.disabled = true;
+                try {
+                    await this.saveMcqCount(paper, check.value);
+                    showToast('MCQ count saved', 'success');
+                } catch (err) {
+                    console.error(err);
+                    showToast(err.message || 'Failed to save MCQ count', 'error');
+                    el.value = paper.mcq_count ?? '';
+                    el.disabled = false;
+                }
+            });
+        });
 
         // Bind Preview
         tbody.querySelectorAll('.btn-preview-pdf').forEach(btn => {
@@ -352,10 +405,12 @@ export const pastPapersController = {
                 const id = b.dataset.id;
                 const title = b.dataset.title;
                 const fileId = b.dataset.file;
+                const uniId = b.dataset.uni;
 
                 if (confirm(`Are you sure you want to delete past paper "${title}"?`)) {
                     try {
                         await databases.deleteDocument(CONFIG.databaseId, CONFIG.pastPapersCol, id);
+                        await recalcUniversityTotal(uniId);
                         if (fileId) {
                             try {
                                 await deleteFromGridFS(fileId);
@@ -373,10 +428,58 @@ export const pastPapersController = {
         });
     },
 
+    // Updates one paper's MCQ count from the list, then refreshes the university total.
+    async saveMcqCount(paper, newValue) {
+        const oldValue = paper.mcq_count ?? null;
+        const now = new Date().toISOString();
+
+        await databases.updateDocument(CONFIG.databaseId, CONFIG.pastPapersCol, paper.$id, {
+            mcq_count: newValue,
+            updated_at: now
+        });
+        await recalcUniversityTotal(paper.university_id);
+        await logMcqAudit({ paperId: paper.$id, oldValue, newValue });
+
+        paper.mcq_count = newValue;
+        this.applyFilterAndRender();
+    },
+
+    // Warning shown when a paper is published with an empty or zero MCQ count.
+    confirmPublishWithoutCount() {
+        return new Promise(resolve => {
+            const host = document.getElementById('modals-container') || document.body;
+            const wrap = document.createElement('div');
+            wrap.id = 'mcq-warn-modal';
+            wrap.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm modal-overlay modal-active';
+            wrap.innerHTML = `
+                <div class="bg-white rounded-3xl shadow-2xl w-full max-w-md modal-content p-6 border border-slate-100">
+                    <div class="flex items-center gap-2 mb-2">
+                        <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-500"></i>
+                        <h3 class="text-base font-bold text-slate-900">Publish without MCQ count?</h3>
+                    </div>
+                    <p class="text-sm text-slate-600">MCQ count is empty. Publish anyway?</p>
+                    <div class="mt-6 flex justify-end gap-3">
+                        <button type="button" data-ans="cancel" class="btn-secondary">Cancel</button>
+                        <button type="button" data-ans="publish" class="btn-primary">Publish</button>
+                    </div>
+                </div>
+            `;
+            host.appendChild(wrap);
+            if (window.lucide) window.lucide.createIcons({ root: wrap });
+
+            const done = (answer) => {
+                wrap.remove();
+                resolve(answer);
+            };
+            wrap.querySelector('[data-ans="cancel"]').addEventListener('click', () => done(false));
+            wrap.querySelector('[data-ans="publish"]').addEventListener('click', () => done(true));
+        });
+    },
+
     async renderForm(container, id) {
         let paper = { 
             title: '', university_id: '', university_name: '', test_name: '', test_id: '',
-            year: new Date().getFullYear(), subject: '', is_premium: false, status: 'published', file_id: '' 
+            year: new Date().getFullYear(), subject: '', is_premium: false, status: 'published', file_id: '', mcq_count: null
         };
         let isEdit = false;
 
@@ -450,6 +553,11 @@ export const pastPapersController = {
                                     <option value="archived" ${paper.status === 'archived' ? 'selected' : ''}>Archived</option>
                                 </select>
                             </div>
+                            <div>
+                                <label class="form-label">MCQ count</label>
+                                <input type="number" id="p-mcq" min="0" max="1000" step="1" value="${paper.mcq_count ?? ''}" placeholder="e.g. 50" class="form-input">
+                                <p class="text-[11px] text-slate-400 mt-1">Number of MCQs in this paper's PDF.</p>
+                            </div>
                             <div class="pt-6 flex items-center gap-2">
                                 <input type="checkbox" id="p-premium" class="w-4 h-4 text-sky-600 rounded" ${paper.is_premium ? 'checked' : ''}>
                                 <label for="p-premium" class="text-xs font-bold text-amber-800">Lock for Premium Students Only 👑</label>
@@ -483,6 +591,20 @@ export const pastPapersController = {
             btn.textContent = 'Saving...';
 
             try {
+                const mcq = validateMcqCount(document.getElementById('p-mcq').value);
+                if (!mcq.ok) {
+                    showToast(mcq.message, 'error');
+                    return;
+                }
+
+                // Publishing = status becomes published. Warn when the count is empty or 0.
+                const status = document.getElementById('p-status').value;
+                const becomesPublished = status === 'published' && (!isEdit || paper.status !== 'published');
+                if (becomesPublished && (mcq.value === null || mcq.value === 0)) {
+                    const proceed = await this.confirmPublishWithoutCount();
+                    if (!proceed) return;
+                }
+
                 let fileId = paper.file_id;
                 const fileInput = document.getElementById('p-file');
 
@@ -493,31 +615,45 @@ export const pastPapersController = {
 
                 const uniSelect = document.getElementById('p-uni');
                 const uniName = uniSelect.options[uniSelect.selectedIndex].getAttribute('data-name');
+                const newUniId = uniSelect.value;
+
+                const oldUniId = isEdit ? (paper.university_id || '') : '';
+                const oldMcq = isEdit ? (paper.mcq_count ?? null) : null;
+                const mcqChanged = mcq.value !== oldMcq;
 
                 const now = new Date().toISOString();
                 const payload = {
                     title: document.getElementById('p-title').value.trim(),
-                    university_id: uniSelect.value,
+                    university_id: newUniId,
                     university_name: uniName,
                     test_id: document.getElementById('p-test-id').value.trim(),
                     test_name: document.getElementById('p-test').value.trim(),
                     year: parseInt(document.getElementById('p-year').value) || 2024,
                     subject: document.getElementById('p-subject').value.trim(),
                     is_premium: document.getElementById('p-premium').checked,
-                    status: document.getElementById('p-status').value,
+                    status: status,
+                    mcq_count: mcq.value,
                     file_id: fileId,
                     updated_at: now
                 };
 
+                let paperId = id;
                 if (isEdit) {
                     await databases.updateDocument(CONFIG.databaseId, CONFIG.pastPapersCol, id, payload);
-                    showToast("Past paper updated successfully", "success");
                 } else {
                     payload.created_at = now;
-                    await databases.createDocument(CONFIG.databaseId, CONFIG.pastPapersCol, ID.unique(), payload);
-                    showToast("Past paper uploaded successfully", "success");
+                    const created = await databases.createDocument(CONFIG.databaseId, CONFIG.pastPapersCol, ID.unique(), payload);
+                    paperId = created.$id;
                 }
 
+                // Old and new university, so a move updates both totals.
+                await recalcUniversities([oldUniId, newUniId]);
+
+                if (mcqChanged) {
+                    await logMcqAudit({ paperId, oldValue: oldMcq, newValue: mcq.value });
+                }
+
+                showToast(isEdit ? "Past paper updated successfully" : "Past paper uploaded successfully", "success");
                 window.location.hash = '#past-papers';
 
             } catch (err) {

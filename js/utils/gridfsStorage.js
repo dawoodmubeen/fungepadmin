@@ -1,6 +1,7 @@
 import { account } from '../appwrite/config.js';
 
-export const MAX_UPLOAD_SIZE_BYTES = 4.5 * 1024 * 1024; // 4.5 MB Vercel limit
+export const MAX_RAW_FILE_BYTES = 3 * 1024 * 1024;
+export const MAX_UPLOAD_SIZE_BYTES = MAX_RAW_FILE_BYTES; // 4.5 MB Vercel limit
 
 const STORAGE_API_BASE = (
   typeof window !== 'undefined' &&
@@ -28,9 +29,9 @@ export function validateFileSize(file) {
   if (!file) {
     throw new Error('No file provided.');
   }
-  if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+  if (file.size > MAX_RAW_FILE_BYTES) {
     const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
-    throw new Error(`File "${file.name}" (${sizeMb} MB) exceeds the 4.5 MB upload limit.`);
+    throw new Error(`File "${file.name}" (${sizeMb} MB) is too large. The maximum is 3 MB.`);
   }
 }
 
